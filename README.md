@@ -4,6 +4,21 @@ Off-grid emergency reporting for HackGT 13. A phone with no internet joins a nea
 
 The mesh, the database, and the dashboard keep working when the cloud model is unreachable. AI fields stay empty until Gemini answers.
 
+**Built with:** ESP32 (Arduino-ESP32 3.x via pioarduino, ESP-NOW v2, BLE) · Python, FastAPI, SQLAlchemy, Alembic, SQLite, Bleak · Google Gemini (`google-genai`) · React 19, TypeScript, Vite, Leaflet
+
+## Contents
+
+- [How a report moves](#how-a-report-moves)
+- [Repository layout](#repository-layout)
+- [What you need](#what-you-need)
+- [Portal backend](#portal-backend)
+- [Responder dashboard](#responder-dashboard)
+- [Firmware](#firmware)
+- [Architecture](#architecture)
+- [Run it together](#run-it-together)
+- [Troubleshooting](#troubleshooting)
+- [Limitations](#limitations)
+
 ## How a report moves
 
 ```mermaid
@@ -34,9 +49,10 @@ flowchart LR
 | `net0-firmware/` | Current ESP32 firmware. One PlatformIO project, separate builds for nodes and the gateway. |
 | `portal-end/backend/` | FastAPI server, SQLite, BLE client, AI pipeline, Debug Lab. |
 | `portal-end/responder-portal/` | Live React dashboard. |
-| `portal-end/frontend/` | Earlier mock dashboard. It is not wired to the API. Use `responder-portal`. |
+| `portal-end/frontend/` | Leftover from an earlier mock dashboard. Only `src/App.tsx` remains and it does not build on its own. Use `responder-portal`. |
 | `user-end/` | Leftover PlatformIO build output from before the firmware moved into `net0-firmware/`. There is no source to flash here. |
 | `setup.md` | Short teammate notes. This README is the full setup. |
+| `portal.db`, `package-lock.json` (repo root) | Stray files from running tools at the root. The backend uses `portal-end/backend/portal.db`, and the dashboard's lockfile is in `portal-end/responder-portal/`. |
 
 ## What you need
 
@@ -127,7 +143,15 @@ The dashboard has two views:
 
 All current firmware is `net0-firmware/`. Open that folder in PlatformIO. You can build every board; upload one board at a time. The platform is pioarduino (Arduino-ESP32 3.x) so ESP-NOW v2 is available. The stock `platform = espressif32` package is ESP-NOW v1 and is the wrong toolchain for this project.
 
-Each board’s `NODE_ID` is set in `platformio.ini` (`0` is the gateway, `1`–`5` are the nodes).
+Each board’s `NODE_ID` and `NEIGHBORS` are set in `platformio.ini` build flags (`0` is the gateway, `1`–`5` are the nodes). Never hardcode per-board values in the `.cpp` files. `NEIGHBORS` is the list of node ids a board accepts packets from (`"*"` means anyone). The checked-in topology forces multi-hop delivery even when every board sits on one desk:
+
+```
+node5 ┐          ┌ node2 ┐
+      ├→ node3 ──┤       ├→ gateway (0)
+node4 ┘          └ node1 ┘
+```
+
+Node 3 has two routes to the gateway, so unplugging node 1 or node 2 shows the mesh failing over. Set every `NEIGHBORS` to `"*"` to let all boards hear each other directly.
 
 ```bash
 cd net0-firmware
@@ -275,7 +299,7 @@ All JSON routes are under `/api`. Schemas are in `portal-end/backend/schemas/`. 
 | `POST /api/debug/fake/heartbeat`, `/fake/report`, `/fake/user_reply` | Inject a packet through the same handler the radio uses |
 | `POST /api/debug/seed_random` | Random rows |
 
-`serial_schema.py` is the JSON shape used by the Debug Lab fakes and by the serial debug line. The bytes on the BLE link are defined in `packet_codec.py` and must stay aligned with `net0-firmware/src/gateway/backend_codec.h`. A report frame is 705 bytes, a user reply is 422 bytes, a heartbeat is 23 bytes, an ACK is 8 bytes, and a downlink message is 440 bytes.
+`serial_schema.py` is the JSON shape used by the Debug Lab fakes and by the serial debug line. The bytes on the BLE link are defined in `packet_codec.py` and must stay aligned with `net0-firmware/src/gateway/backend_codec.h`. A report frame is 705 bytes, a user reply is 422 bytes, a heartbeat is 23 bytes plus 2 bytes per neighbor, an ACK is 8 bytes, and a downlink message is 440 bytes.
 
 ## Run it together
 
@@ -283,3 +307,23 @@ All JSON routes are under `/api`. Schemas are in `portal-end/backend/schemas/`. 
 2. Dashboard: `cd portal-end/responder-portal && npm run dev`
 3. Optional hardware: flash `gateway` and the nodes, run `uploadfs` on each node, plug the gateway into this laptop, and join `NET0-<id>` from a phone.
 4. Without hardware: open http://127.0.0.1:8000/debug and inject a fake report, or rely on `seed_data.json`. The dashboard still renders those rows. Messages to a fake user stay `pending` until a real gateway is connected and that user has an origin node.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Backend logs never show a BLE connection | The gateway is flashed with the `gateway` env and powered, Bluetooth is on, and on macOS the terminal or IDE running `fastapi dev` has Bluetooth permission (System Settings → Privacy & Security → Bluetooth). |
+| Phone stays on “SOS SENT” | The backend must be running and connected to the gateway, since only a saved report gets an ACK. Watch the gateway on `pio device monitor -b 115200` to see whether the report reached it. |
+| A node never forwards anything | Its `NEIGHBORS` list must include the board it hears from, and every board must run the same packet version. The boot log prints the node id, channel, neighbor list, and ESP-NOW version. |
+| Dashboard shows nothing or a network error | Start the backend first, from `portal-end/backend`. If you changed its port, set `VITE_API_PORT` or `VITE_API_PROXY`. |
+| Upload hangs at `Connecting...` | Hold BOOT on the board while the upload starts. With several boards plugged in, pass `--upload-port`. |
+| Phone page has no GPS option | Location only works on `https://192.168.4.1` in the phone’s real browser, after `make_cert.sh` and `uploadfs`. The captive-portal popup cannot request it. |
+| AI columns stay empty | `GEMINI_API_KEY` is missing or still the placeholder in `portal-end/backend/.env`, or the laptop has no internet. Everything else keeps working. |
+
+## Limitations
+
+- It is a hackathon prototype. There is no authentication on the API, the dashboard, or the phone page, and the HTTPS certificate is self-signed.
+- Routing is plain flooding with a TTL of 6 and a path of at most 8 hops. It suits a handful of boards, not a city-wide network.
+- Responder messages are flooded three times and never acknowledged, so one can be lost.
+- Chat history on a node lives in RAM and is gone after a reboot. The portal database is the durable record.
+- Map roads and street routing only cover a fixed slice of Atlanta. Reports without a GPS fix still appear in the queue but not on the map.
