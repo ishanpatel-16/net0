@@ -1100,11 +1100,19 @@ export default function IncidentMap({
           style: feature => {
             const p = feature?.properties
             if (p?.highway) {
-              return { color: '#65727a', weight: p.highway === 'footway' || p.highway === 'path' ? 0.7 : 1.1, opacity: 0.34, fillOpacity: 0 }
+              // Geography is context: major streets lead, local roads and paths recede.
+              const major = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'].includes(p.highway)
+              const path = ['footway', 'path', 'steps', 'cycleway', 'pedestrian'].includes(p.highway)
+              return {
+                color: major ? '#626c76' : path ? '#39434b' : '#4b5660',
+                weight: major ? 1.3 : path ? 0.55 : 0.8,
+                opacity: major ? 0.5 : path ? 0.22 : 0.32,
+                fillOpacity: 0,
+              }
             }
             return p?.leisure
-              ? { color: '#3f6250', weight: 1, fillColor: '#203a2a', fillOpacity: 0.55 }
-              : { color: '#58616c', weight: 0.4, fillColor: '#2c333c', fillOpacity: 0.7 }
+              ? { color: '#34473d', weight: 0.6, opacity: 0.4, fillColor: '#203129', fillOpacity: 0.45 }
+              : { color: '#505d69', weight: 0.55, opacity: 0.45, fillColor: '#29343f', fillOpacity: 0.75 }
           },
         }).addTo(map)
       })
